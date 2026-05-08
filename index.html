@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>ブロック叩き課題</title>
+  <style>
+    /* iPadでのダブルタップズームや長押し選択を完全に防ぐ設定 */
+    body {
+      margin: 0; padding: 20px; text-align: center;
+      font-family: sans-serif; background-color: #f5f5f5;
+      touch-action: manipulation; user-select: none; -webkit-user-select: none;
+    }
+    #setup-screen, #game-screen, #result-screen { display: none; }
+    #setup-screen.active, #game-screen.active, #result-screen.active { display: block; }
+    
+    input[type="text"] {
+      padding: 15px; font-size: 18px; width: 80%; max-width: 300px;
+      margin-bottom: 20px; border-radius: 8px; border: 1px solid #ccc;
+    }
+    button {
+      padding: 15px 30px; font-size: 20px; background-color: #3498db;
+      color: white; border: none; border-radius: 8px; cursor: pointer;
+      box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+    }
+    button:active { background-color: #2980b9; transform: translateY(2px); }
+
+    /* ブロックを配置するボードの設定 */
+    #board {
+      position: relative; width: 100%; max-width: 500px; height: 500px;
+      margin: 0 auto; background-color: white; border-radius: 12px;
+      box-shadow: 0 4px 10px rgba(0,0,0,0.05);
+    }
+    
+    /* ブロックのデザイン */
+    .block {
+      position: absolute; width: 18%; height: 18%;
+      background-color: #2c3e50; border-radius: 8px;
+      transition: background-color 0.1s;
+    }
+    /* 光った時の色（黄色） */
+    .block.active { background-color: #f1c40f; }
+    
+    /* プレイ中のメッセージ */
+    #status-text { font-size: 20px; font-weight: bold; margin-bottom: 10px; height: 30px; }
+  </style>
+</head>
+<body>
+
+  <div id="setup-screen" class="active">
+    <h2>ブロック叩き課題</h2>
+    <p>あなたの出席番号や名前を入力してください</p>
+    <input type="text" id="student-id" placeholder="例: 1年A組 01番">
+    <br>
+    <button onclick="startGame()">テストを開始する</button>
+  </div>
+
+  <div id="game-screen">
+    <div id="status-text">準備中...</div>
+    <div id="board">
+      </div>
+  </div>
+
+  <div id="result-screen">
+    <h2>テスト終了！</h2>
+    <p id="final-score" style="font-size: 24px; font-weight: bold;"></p>
+    <p id="send-status">先生のPCにデータを送信しています...</p>
+  </div>
+
+  <script>
+    // --- ゲームの設定と変数 ---
+    const GAS_URL = 'https://script.google.com/macros/s/AKfycbxm073IXD1p-_AHqtF4_344pmqoVFBhHjvBJrscZ5PF_0ozutbvsaPKe9_MB8EdESwX/exec';
+
+    // ブロックの配置座標（左上からのパーセンテージ。重ならないように散らばらせています）
+    const blockPositions = [
+      {x: 10, y: 10}, {x: 50, y: 5},  {x: 75, y: 25},
+      {x: 15, y: 40}, {x: 45, y: 45}, {x: 80, y: 60},
+      {x: 25, y: 75}, {x: 55, y: 80}, {x: 5,  y: 70}
+    ];
+
+    let sequence = [];      // 今回光る順番の正解リスト
+    let userStep = 0;       // ユーザーが今何個目を叩いているか
+    let currentSpan = 3;    // 最初は3個からスタート
+    let isUserTurn = false; // ユーザーがタップできる状態か
+    let startTime;          // 開始時間
+    let studentId = "";
+
+    // --- ブロックを画面に生成する ---
+    const board = document.getElementById('board');
+    const blocks = [];
+
+    blockPositions.forEach((pos, index) => {
+      const block = document.createElement('div');
+      block.className = 'block';
+      block.style.left = pos.x + '%';
+      block.style.top = pos.y + '%';
+      
+      // iPadでも反応が早い pointerdown イベントを使用
+      block.addEventListener('pointerdown', () => handleBlockTap(index));
+      
+      board.appendChild(block);
+      blocks.push(block);
+    });
+
+    // --- ゲーム開始 ---
+    function startGame() {
+      studentId = document.getElementById('student-id').value;
+      if (!studentId) { alert("出席番号を入力してください！"); return; }
+
+      document.getElementById('setup-screen').classList.remove('active');
+      document.getElementById('game-screen').classList.add('active');
+      
+      startTime = new Date();
+      currentSpan = 3; // 3個からスタート
+      startLevel();
+    }
+
+    // --- レベル（スパン）の開始 ---
+    function startLevel() {
+      sequence = [];
+      userStep = 0;
+      isUserTurn = false;
+      document.getElementById('status-text').innerText = "順番を覚えてください...";
+      document.getElementById('status-text').style.color = "#e74c3c";
+
+      // 現在のスパン数だけ、ランダムにブロックを選ぶ（同じブロックが連続してもOKな仕様）
+      for (let i = 0; i < currentSpan; i++) {
+        sequence.push(Math.floor(Math.random() * blocks.length));
+      }
+
+      // 1秒待ってから光り始める
+      setTimeout(playSequence, 1000);
+    }
+
+    // --- ブロックを順番に光らせる ---
+    function playSequence() {
+      let step = 0;
+      const interval = setInterval(() => {
+        if (step >= sequence.length) {
+          clearInterval(interval);
+          // 全て光り終わったらユーザーのターン
+          isUserTurn = true;
+          document.getElementById('status-text').innerText = "同じ順番でタップしてください！";
+          document.getElementById('status-text').style.color = "#27ae60";
+          return;
+        }
+
+        const blockIndex = sequence[step];
+        highlightBlock(blockIndex, 500); // 0.5秒間光らせる
+        step++;
+      }, 1000); // 1秒ごとに次のブロックへ
+    }
+
+    // --- ブロックを光らせる処理 ---
+    function highlightBlock(index, duration) {
+      blocks[index].classList.add('active');
+      setTimeout(() => {
+        blocks[index].classList.remove('active');
+      }, duration);
+    }
+
+    // --- ユーザーがブロックをタップした時の処理 ---
+    function handleBlockTap(index) {
+      if (!isUserTurn) return; // 自分のターンじゃなければ無視
+
+      // タップしたことを視覚的にフィードバック（短く光る）
+      highlightBlock(index, 200);
+
+      if (index === sequence[userStep]) {
+        // 正解！
+        userStep++;
+        if (userStep === sequence.length) {
+          // 全部正解したら次のレベルへ
+          isUserTurn = false;
+          currentSpan++;
+          document.getElementById('status-text').innerText = "正解！次は " + currentSpan + " 個です。";
+          document.getElementById('status-text').style.color = "#2980b9";
+          setTimeout(startLevel, 1500);
+        }
+      } else {
+        // 間違い！ゲーム終了
+        isUserTurn = false;
+        endGame();
+      }
+    }
+
+    // --- ゲーム終了とデータ送信 ---
+    function endGame() {
+      const endTime = new Date();
+      const timeTaken = Math.round((endTime - startTime) / 1000); // 経過時間（秒）
+      const finalScore = currentSpan - 1; // 失敗したレベルの1つ前が最終スコア（スパン）
+
+      document.getElementById('game-screen').classList.remove('active');
+      document.getElementById('result-screen').classList.add('active');
+      document.getElementById('final-score').innerText = `あなたの記録: ${finalScore} 個`;
+
+      const results = {
+        studentId: studentId,
+        score: finalScore,
+        time: timeTaken
+      };
+
+      // スプレッドシートへ送信
+      fetch(GAS_URL, {
+        method: 'POST',
+        mode: 'no-cors', // ★この1行（セキュリティ回避のおまじない）を復活させます！
+        headers: { 'Content-Type': 'text/plain' },
+        body: JSON.stringify(results)
+      })
+      .then(() => {
+        // 送信成功時のメッセージ
+        document.getElementById('send-status').innerText = "✅ データが送信されました！先生の指示を待ってください。";
+        document.getElementById('send-status').style.color = "#27ae60";
+      })
+      .catch((error) => {
+        // 送信失敗時のメッセージ
+        document.getElementById('send-status').innerText = "❌ エラー: データの送信に失敗しました。";
+        console.error(error);
+      });
+    }
+  </script>
+</body>
+</html>
